@@ -84,7 +84,7 @@ dependencies {
     compileOnly(project(":bridge"))
     embedded(project(":bridge"))
     engineRuntime(project(":core"))
-    engineSigning("fr.acinq.secp256k1:secp256k1-kmp-jni-jvm:0.24.0")
+    engineSigning("fr.acinq.secp256k1:secp256k1-kmp-jni-jvm:0.26.0")
 }
 
 val packageEngine = tasks.register<PackageEngine>("packageEngine") {

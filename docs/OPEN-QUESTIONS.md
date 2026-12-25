@@ -72,7 +72,7 @@ are hard to reverse once releases exist.
 
 10. **The secp256k1 JNI.** Excluded from the daemon's engine; resolution verifies with Quartz's
     pure-Kotlin secp256k1. Publishing signs in a Gradle worker *process*, the only place the JNI
-    loads. ACINQ's JNI 0.24.0 targets Java 21, so the worker uses a Java 21 toolchain when the
+    loads. ACINQ's JNI 0.26.0 targets Java 21, so the worker uses a Java 21 toolchain when the
     daemon runs on 17. Resolution needs a daemon on Java 21: Quartz's pure-Kotlin secp256k1 calls
     `Math.unsignedMultiplyHigh` (Java 18), and current Quartz targets Java 21 outright. The
     settings plugin says so at configuration on an older daemon.
