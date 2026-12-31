@@ -226,7 +226,7 @@ private class ExpiredTlsServer(
         val keytool = File(System.getProperty("java.home"), "bin/keytool").path
         val process =
             ProcessBuilder(
-                listOf(keytool, "-genkeypair", "-alias", "relay", "-keyalg", "EC", "-dname", "CN=localhost", "-ext", "san=dns:localhost") +
+                listOf(keytool, "-genkeypair", "-alias", "relay", "-keyalg", "EC", "-dname", "CN=127.0.0.1", "-ext", "san=ip:127.0.0.1") +
                     listOf("-startdate", "2020/01/01", "-validity", "365", "-storetype", "PKCS12", "-keystore", store.path, "-storepass", password),
             ).redirectErrorStream(true).start()
         val output = process.inputStream.bufferedReader().readText()
@@ -247,7 +247,8 @@ private class ExpiredTlsServer(
             }
     }
 
-    val url: String = "wss://localhost:${server.address.port}/"
+    // Not localhost: that can also mean ::1, where nothing listens and the refusal hides the certificate error.
+    val url: String = "wss://127.0.0.1:${server.address.port}/"
 
     override fun close() = server.stop(0)
 }
