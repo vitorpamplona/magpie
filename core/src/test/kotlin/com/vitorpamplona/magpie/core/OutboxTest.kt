@@ -21,6 +21,9 @@
 package com.vitorpamplona.magpie.core
 
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsParameters
+import com.sun.net.httpserver.HttpsServer
 import com.vitorpamplona.magpie.bridge.EngineConfig
 import com.vitorpamplona.magpie.core.engine.Http
 import com.vitorpamplona.magpie.core.publish.ListSettings
@@ -38,6 +41,10 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.InetSocketAddress
+import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -161,4 +168,87 @@ class OutboxTest {
         )
         assertEquals(1, outbox.query(Filter(kinds = listOf(MagpieSpec.KIND_RELAY_LIST))).size, "and to the relays it lists")
     }
+
+    @Test
+    fun aRelayWithAnExpiredCertificateDoesNotHideTheOthers() {
+        world.relay.add(serverList(), relayList(world.relay.url))
+        val repo = FakeMavenRepo(world.dir("repo")).publish("1.0.0")
+        world.publish(alice, repo.dir, "1.0.0")
+        ExpiredTlsServer(world.dir("tls")).use { expired ->
+            nip05Relays = listOf(expired.url, world.relay.url)
+            val config = mapOf(EngineConfig.INDEX_RELAYS to "", EngineConfig.NIP05_BASE_URL to nip05Base)
+            world.stack(alice, pin = "domain", extra = config).use { stack ->
+                assertContentEquals(File(repo.dir, jar).readBytes(), stack.get(jar).bytes())
+            }
+            assertTrue(expired.connections.get() > 0, "the expired relay was dialed")
+        }
+    }
+
+    @Test
+    fun anIndexRelayFindsTheOtherCopiesWhenTheDomainsOnlyRelayHasAnExpiredCertificate() {
+        val index = InMemoryRelay()
+        try {
+            ExpiredTlsServer(world.dir("tls")).use { expired ->
+                // The domain names only the broken relay; the list naming the healthy one is on the index relay.
+                nip05Relays = listOf(expired.url)
+                index.add(relayList(expired.url, outbox.url))
+                outbox.add(serverList(), relayList(outbox.url))
+                val repo = FakeMavenRepo(world.dir("repo")).publish("1.0.0")
+                world.publish(alice, repo.dir, "1.0.0") { copy(indexRelays = listOf(outbox.url)) }
+
+                val noIndex = mapOf(EngineConfig.INDEX_RELAYS to "", EngineConfig.NIP05_BASE_URL to nip05Base)
+                world.stack(alice, cache = world.dir("cold"), pin = "domain", extra = noIndex).use { stack ->
+                    assertEquals(502, stack.get(jar).status, "nothing says where the other copies are")
+                }
+                val error = world.log.lines.single { "Magpie failed on" in it }
+                assertTrue(expired.url + ": " in error && "indexRelays" in error, "names the relay, why, and the fix: $error")
+                assertTrue("PKIX" in error || "certificate" in error, "says it's the certificate: $error")
+                world.stack(alice, pin = "domain", extra = noIndex + (EngineConfig.INDEX_RELAYS to index.url)).use { stack ->
+                    assertContentEquals(File(repo.dir, jar).readBytes(), stack.get(jar).bytes())
+                }
+            }
+        } finally {
+            index.close()
+        }
+    }
+}
+
+/** A `wss://` address whose certificate expired in 2021 (self-signed): every handshake with it fails. */
+private class ExpiredTlsServer(
+    dir: File,
+) : AutoCloseable {
+    val connections = AtomicInteger()
+    private val server: HttpsServer
+
+    init {
+        val password = "changeit"
+        val store = File(dir, "expired.p12")
+        val keytool = File(System.getProperty("java.home"), "bin/keytool").path
+        val process =
+            ProcessBuilder(
+                listOf(keytool, "-genkeypair", "-alias", "relay", "-keyalg", "EC", "-dname", "CN=127.0.0.1", "-ext", "san=ip:127.0.0.1") +
+                    listOf("-startdate", "2020/01/01", "-validity", "365", "-storetype", "PKCS12", "-keystore", store.path, "-storepass", password),
+            ).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        check(process.waitFor() == 0) { output }
+        val keys = KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, password.toCharArray()) } }
+        val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys, password.toCharArray()) }
+        val tls = SSLContext.getInstance("TLS").apply { init(managers.keyManagers, null, null) }
+        server =
+            HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                httpsConfigurator =
+                    object : HttpsConfigurator(tls) {
+                        override fun configure(params: HttpsParameters) {
+                            connections.incrementAndGet()
+                            super.configure(params)
+                        }
+                    }
+                start()
+            }
+    }
+
+    // Not localhost: that can also mean ::1, where nothing listens and the refusal hides the certificate error.
+    val url: String = "wss://127.0.0.1:${server.address.port}/"
+
+    override fun close() = server.stop(0)
 }

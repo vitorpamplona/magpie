@@ -17,6 +17,8 @@ magpie {
     group("com.vitorpamplona.quartz")
     group("com.vitorpamplona.crypto")
     group("com.vitorpamplona.schnorr256k1")
+    // Where the key's relay list is found when the only relay its nostr.json names is down.
+    indexRelays("wss://purplepag.es", "wss://indexer.coracle.social")
 }
 
 dependencyResolutionManagement {

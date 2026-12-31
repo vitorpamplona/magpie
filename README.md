@@ -40,6 +40,9 @@ magpie {
 }
 ```
 
+`indexRelays` also helps groups trusted through their domain: if the relays its `nostr.json` lists
+are down, Magpie can still find the publisher's other relays there.
+
 Commit `gradle/magpie.lock` to git, like any lock file. It pins each publisher's key and the exact
 files of every version you use, so a hijacked domain or a forged release fails your build instead
 of reaching it. If it ever fails, check with the publisher before editing it. In CI, add
@@ -56,10 +59,13 @@ of reaching it. If it ever fails, check with the publisher before editing it. In
    {
      "names": { "releases": "<hex pubkey>" },
      "relays": {
-       "<hex pubkey>": ["wss://your.relay.com"]
+       "<hex pubkey>": ["wss://your.relay.com", "wss://another.relay.com"]
      }
    }
    ```
+
+   List more than one: with a single relay, an outage or an expired certificate there breaks every
+   build that has no `indexRelays` and hasn't cached your releases.
 
 2. **List your Blossom servers** for that key (kind 10063), from any Nostr app that manages media
    servers, or with:

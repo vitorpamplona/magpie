@@ -96,6 +96,8 @@ public class RelayQuery(
     private val clock: Clock = Clock.SYSTEM,
     /** How long a key's relay list is reused before it is read again. */
     private val relayListTtlMs: Long = 10 * 60_000L,
+    /** The same when no relay answered: an outage must not decide where to look for that long. */
+    private val outageTtlMs: Long = 30_000,
     /** At most this many relay queries at once: bounds what a flood of requests can send to relays. */
     maxConcurrentQueries: Int = 8,
 ) {
@@ -113,7 +115,8 @@ public class RelayQuery(
 
     /**
      * [publisher]'s NIP-65 write relays, from its newest kind 10002 on the index relays and its
-     * domain's relays. Reused for [relayListTtlMs]; the last list seen when no relay answers.
+     * domain's relays. Reused for [relayListTtlMs]; the last list seen, for
+     * [outageTtlMs], when no relay answers.
      */
     public suspend fun outbox(publisher: HexKey): List<String> {
         outboxes.get(publisher)?.let { return it }
@@ -122,6 +125,7 @@ public class RelayQuery(
             val cache = File(cacheDir, "relay-lists/$publisher.json")
             val sources = (indexRelays + hints[publisher]).distinct()
             val io = nostr
+            var ttl = relayListTtlMs
             val events =
                 if (io == null || sources.isEmpty()) {
                     readEvents(cache)
@@ -130,12 +134,13 @@ public class RelayQuery(
                     if (result.anyAnswered) {
                         result.events.also { if (it.isNotEmpty()) writeEvents(cache, it) }.ifEmpty { readEvents(cache) }
                     } else {
-                        log.warn("None of ${sources.joinToString()} answered for the relay list of $publisher; using the last one seen")
+                        log.warn("${result.describeOutage()} for the relay list of ${PublicKeys.npub(publisher)}; using the last one seen")
+                        ttl = outageTtlMs
                         readEvents(cache)
                     }
                 }
             val newest = events.filter { it.kind == MagpieSpec.KIND_RELAY_LIST && it.pubKey == publisher }.maxByOrNull { it.createdAt }
-            RelayUrls.writeRelays(newest).also { outboxes.put(publisher, it, relayListTtlMs) }
+            RelayUrls.writeRelays(newest).also { outboxes.put(publisher, it, ttl) }
         }
     }
 
@@ -220,7 +225,16 @@ public class RelayQuery(
                     "are configured to find its relay list (kind 10002) on. Set magpie { indexRelays(\"wss://…\") }.",
             )
         }
-        return gate.withPermit { io.query(relays, listOf(filter), paged) }.eventsOrThrow().map { MagpieEvents.wrap(it) ?: it }
+        val result = gate.withPermit { io.query(relays, listOf(filter), paged) }
+        if (!result.anyAnswered && indexRelays.isEmpty()) {
+            // With no index relay, the relay list naming any other copies can only be read from these same relays.
+            throw RelaysUnavailableException(
+                relays,
+                "${result.describeOutage()}. ${PublicKeys.npub(publisher)} may have releases on other relays: set magpie { indexRelays(\"wss://…\") } " +
+                    "so Magpie can find its relay list (kind 10002) when these are down.",
+            )
+        }
+        return result.eventsOrThrow().map { MagpieEvents.wrap(it) ?: it }
     }
 
     /** Persists events as a JSON array of event JSON. */
