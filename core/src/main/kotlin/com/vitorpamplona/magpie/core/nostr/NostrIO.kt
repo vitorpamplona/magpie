@@ -30,6 +30,8 @@ import com.vitorpamplona.quartz.nip01Core.relay.client.accessories.PagedFetchRes
 import com.vitorpamplona.quartz.nip01Core.relay.client.accessories.fetchAllPages
 import com.vitorpamplona.quartz.nip01Core.relay.client.accessories.fetchAllWithHooks
 import com.vitorpamplona.quartz.nip01Core.relay.client.accessories.publishAndCollectResults
+import com.vitorpamplona.quartz.nip01Core.relay.client.listeners.RelayConnectionListener
+import com.vitorpamplona.quartz.nip01Core.relay.client.single.IRelayClient
 import com.vitorpamplona.quartz.nip01Core.relay.filters.Filter
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
@@ -49,14 +51,19 @@ public class QueryResult(
     public val events: List<Event>,
     public val asked: Set<String>,
     public val answered: Set<String>,
+    /** Why each relay that didn't answer didn't, where known (a refused connection, a bad certificate). */
+    public val failures: Map<String, String> = emptyMap(),
 ) {
     public val anyAnswered: Boolean get() = answered.isNotEmpty()
 
     /** [events], or a [RelaysUnavailableException] if no relay answered. */
     public fun eventsOrThrow(): List<Event> {
-        if (!anyAnswered) throw RelaysUnavailableException(asked)
+        if (!anyAnswered) throw RelaysUnavailableException(asked, describeOutage())
         return events
     }
+
+    /** "None of the relays answered", with each relay's reason. */
+    public fun describeOutage(): String = "None of the relays answered (${asked.joinToString("; ") { relay -> failures[relay]?.let { "$relay: $it" } ?: relay }.ifEmpty { "none configured" }})"
 }
 
 /** No relay answered a query: absence is unknown, not proven. */
@@ -118,6 +125,30 @@ public class QuartzNostrIO(
 ) : NostrIO {
     override val client: NostrClient = NostrClient(BasicOkHttpWebSocket.Builder { okHttp })
 
+    /** Why each relay last failed to connect; the queries themselves only see its silence. */
+    private val connectFailures = ConcurrentHashMap<String, String>()
+
+    init {
+        client.addConnectionListener(
+            object : RelayConnectionListener {
+                override fun onConnected(
+                    relay: IRelayClient,
+                    pingMillis: Int,
+                    compressed: Boolean,
+                ) {
+                    connectFailures.remove(relay.url.url)
+                }
+
+                override fun onCannotConnect(
+                    relay: IRelayClient,
+                    errorMessage: String,
+                ) {
+                    connectFailures[relay.url.url] = errorMessage
+                }
+            },
+        )
+    }
+
     override suspend fun query(
         relays: Collection<String>,
         filters: List<Filter>,
@@ -139,6 +170,7 @@ public class QuartzNostrIO(
             return accepted.putIfAbsent(event.id, event) == null
         }
 
+        val failures = ConcurrentHashMap<String, String>()
         val answered =
             if (paged) {
                 coroutineScope {
@@ -146,7 +178,9 @@ public class QuartzNostrIO(
                         .map { relay ->
                             async {
                                 val result = client.fetchAllPages(relay, filters, idleTimeoutMs) { accept(it) }
-                                relay.url.takeIf { result.end == PagedFetchResult.End.DRAINED || result.end == PagedFetchResult.End.LIMIT_REACHED }
+                                val ok = result.end == PagedFetchResult.End.DRAINED || result.end == PagedFetchResult.End.LIMIT_REACHED
+                                if (!ok) failures[relay.url] = listOfNotNull(result.end.name.lowercase(), result.message).joinToString(": ")
+                                relay.url.takeIf { ok }
                             }
                         }.awaitAll()
                         .filterNotNull()
@@ -154,13 +188,15 @@ public class QuartzNostrIO(
                 }
             } else {
                 val result = client.fetchAllWithHooks(filters = normalized.associateWith { filters }, idleTimeoutMs = idleTimeoutMs) { _, event -> accept(event) }
+                result.doneReasons.forEach { (relay, reason) -> if (reason != DONE_REASON_EOSE) failures[relay.url] = reason }
                 result.doneReasons
                     .filterValues { it == DONE_REASON_EOSE }
                     .keys
                     .map { it.url }
                     .toSet()
             }
-        return QueryResult(accepted.values.toList(), asked, answered)
+        (asked - answered).forEach { relay -> connectFailures[relay]?.let { failures[relay] = it } }
+        return QueryResult(accepted.values.toList(), asked, answered, failures)
     }
 
     override suspend fun publish(

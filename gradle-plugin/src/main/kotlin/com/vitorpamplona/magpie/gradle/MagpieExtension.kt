@@ -44,7 +44,8 @@ abstract class MagpieExtension
          * Index relays: where trusted keys' relay lists (kind 10002) are looked up. Each key's
          * releases are read from its own write relays and from the relays its domain's
          * nostr.json lists for it; from these only when a key has neither. Optional when every
-         * group is trusted through its domain and the domain lists relays for its key.
+         * group is trusted through its domain and the domain lists relays for its key, but without
+         * one those relays are the only way to find the key's others, should they all be down.
          */
         abstract val indexRelays: ListProperty<String>
 

@@ -57,7 +57,7 @@ BUD-02 authorization, BUD-06 preflight), which Quartz doesn't have as a client.
      `relays` the domain's `nostr.json` lists for the key are kept (`RelayHints`, also on disk);
    - finds the key's relays (`RelayQuery.relaysFor`, the outbox model): the write relays of its
      newest kind 10002, looked up on the index relays and the `nostr.json` relays (10 min cache,
-     disk fallback), plus the `nostr.json` relays; the index relays only when both are empty.
+     30 s when none answers; disk fallback), plus the `nostr.json` relays; the index relays only when both are empty.
      Every query below goes to those relays;
    - for a file: finds the release (`Resolver.release`: disk cache → relays, honoring the lock,
      earliest wins) or the newest snapshot; fetches the manifest (content-addressed, cached
